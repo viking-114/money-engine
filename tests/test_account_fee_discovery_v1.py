@@ -26,7 +26,15 @@ from money_engine.account_fees import (
     load_fee_environment,
     select_executable_fee,
 )
-from money_engine.account_fees.adapters import BaseFeeDiscovery, FeeDiscoveryFailure, _number
+from money_engine.account_fees.adapters import (
+    BaseFeeDiscovery,
+    BybitFeeDiscovery,
+    FeeDiscoveryFailure,
+    _bybit_hmac_signature,
+    _bybit_query_string,
+    _bybit_signing_payload,
+    _number,
+)
 from money_engine.account_fees.models import raw_payload_hash
 from money_engine.config import load_settings
 from money_engine.storage import Repository
@@ -124,6 +132,55 @@ def test_missing_and_malformed_fee_fields_fail_closed() -> None:
     with pytest.raises(FeeDiscoveryFailure,match="MISSING_FIELD"):_number({},"maker")
     with pytest.raises(FeeDiscoveryFailure,match="MALFORMED_RESPONSE"):_number({"maker":"not-a-number"},"maker")
     with pytest.raises(FeeDiscoveryFailure,match="UNEXPECTED_FEE"):_number({"maker":"9"},"maker")
+
+
+def test_bybit_official_get_example_signing_payload_fixture() -> None:
+    timestamp = "1658384314791"
+    api_key = "XXXXXXXXXX"
+    recv_window = "5000"
+    query = "category=option&symbol=BTC-29JUL22-25000-C"
+    assert _bybit_signing_payload(timestamp, api_key, recv_window, query) == (
+        "1658384314791XXXXXXXXXX5000category=option&symbol=BTC-29JUL22-25000-C"
+    )
+
+
+def test_bybit_hmac_signature_is_deterministic_lowercase_hex() -> None:
+    signature = _bybit_hmac_signature(
+        "1658384314791",
+        "XXXXXXXXXX",
+        "5000",
+        "category=option&symbol=BTC-29JUL22-25000-C",
+        "XXXXXXXXXX",
+    )
+    assert signature == "c00720f96c5934ca7057ac28ae65b823f83b8b67a8fe784e7795ca0fa3c148ec"
+    assert len(signature) == 64 and signature == signature.lower()
+
+
+@pytest.mark.asyncio
+async def test_bybit_signed_query_exactly_matches_request_and_get_has_no_body(monkeypatch) -> None:
+    monkeypatch.setattr("money_engine.account_fees.adapters.time.time_ns", lambda: 1_658_384_314_791_000_000)
+    expected_query = "category=linear&symbol=BTCUSDT"
+    assert _bybit_query_string({"symbol": "BTCUSDT", "category": "linear"}) == expected_query
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.bybit.com"
+        assert request.url.query.decode() == expected_query
+        assert request.content == b""
+        assert request.headers["X-BAPI-SIGN"] == _bybit_hmac_signature(
+            "1658384314791", "fixture-key", "5000", expected_query, "fixture-secret"
+        )
+        assert request.headers["X-BAPI-SIGN-TYPE"] == "2"
+        return httpx.Response(200, request=request, json={"retCode": 0, "result": {}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await BybitFeeDiscovery()._get(
+            client,
+            "/v5/account/fee-rate",
+            "fixture-key",
+            "fixture-secret",
+            {"symbol": "BTCUSDT", "category": "linear"},
+        )
+    assert result["retCode"] == 0
 
 
 @pytest.mark.asyncio

@@ -227,11 +227,24 @@ class BybitFeeDiscovery(BaseFeeDiscovery):
         return FeeDiscoveryResult("bybit", ACCOUNT_VERIFIED, tuple(profiles), VERIFIED_READ_ONLY)
 
     async def _get(self, client: httpx.AsyncClient, path: str, key: str, secret: str, params: dict) -> dict:
-        timestamp = str(int(time.time() * 1000)); query = urlencode(sorted(params.items()))
-        signature = hmac.new(secret.encode(), f"{timestamp}{key}5000{query}".encode(), hashlib.sha256).hexdigest()
-        response = await self.request(client, "GET", "https://api.bybit.com" + path, params=params,
-                                      headers={"X-BAPI-API-KEY": key, "X-BAPI-TIMESTAMP": timestamp,
-                                               "X-BAPI-RECV-WINDOW": "5000", "X-BAPI-SIGN": signature})
+        timestamp = str(time.time_ns() // 1_000_000)
+        recv_window = "5000"
+        query = _bybit_query_string(params)
+        signature = _bybit_hmac_signature(timestamp, key, recv_window, query, secret)
+        url = "https://api.bybit.com" + path + ("?" + query if query else "")
+        response = await self.request(
+            client,
+            "GET",
+            url,
+            headers={
+                "X-BAPI-API-KEY": key,
+                "X-BAPI-TIMESTAMP": timestamp,
+                "X-BAPI-RECV-WINDOW": recv_window,
+                "X-BAPI-SIGN": signature,
+                "X-BAPI-SIGN-TYPE": "2",
+                "Content-Type": "application/json",
+            },
+        )
         try: data = response.json()
         except ValueError as exc: raise FeeDiscoveryFailure("MALFORMED_RESPONSE") from exc
         if not isinstance(data, dict):
@@ -248,6 +261,26 @@ class BybitFeeDiscovery(BaseFeeDiscovery):
             }
             raise FeeDiscoveryFailure(safe_codes.get(ret_code, "BYBIT_API_ERROR"))
         return data
+
+
+def _bybit_query_string(params: dict) -> str:
+    """Serialize once so the signed bytes exactly match the GET request query."""
+    return urlencode([(key, value) for key, value in sorted(params.items()) if value is not None])
+
+
+def _bybit_signing_payload(timestamp: str, api_key: str, recv_window: str, query: str) -> str:
+    return f"{timestamp}{api_key}{recv_window}{query}"
+
+
+def _bybit_hmac_signature(
+    timestamp: str,
+    api_key: str,
+    recv_window: str,
+    query: str,
+    secret: str,
+) -> str:
+    payload = _bybit_signing_payload(timestamp, api_key, recv_window, query)
+    return hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 class OKXFeeDiscovery(BaseFeeDiscovery):
