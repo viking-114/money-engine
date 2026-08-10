@@ -208,6 +208,8 @@ class BybitFeeDiscovery(BaseFeeDiscovery):
         key, secret = _env("BYBIT_API_KEY", "MONEY_ENGINE_BYBIT_READONLY_KEY"), _env("BYBIT_API_SECRET", "MONEY_ENGINE_BYBIT_READONLY_SECRET")
         if not key or not secret:
             return self.waiting()
+        if _bybit_credential_kind(secret) != "HMAC":
+            raise FeeDiscoveryFailure("BYBIT_RSA_KEY_REJECTED_BY_HMAC_ADAPTER")
         info = await self._get(client, "/v5/user/query-api", key, secret, {})
         result = info.get("result")
         if not isinstance(result, dict):
@@ -283,6 +285,10 @@ def _bybit_hmac_signature(
     return hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _bybit_credential_kind(secret: str) -> str:
+    return "RSA" if "PRIVATE KEY-----" in secret else "HMAC"
+
+
 class OKXFeeDiscovery(BaseFeeDiscovery):
     exchange = "okx"
 
@@ -345,15 +351,47 @@ class BitgetFeeDiscovery(BaseFeeDiscovery):
         return FeeDiscoveryResult("bitget", ACCOUNT_VERIFIED, tuple(profiles), VERIFIED_READ_ONLY)
 
     async def _get(self, client: httpx.AsyncClient, path: str, key: str, secret: str, phrase: str, params: dict) -> dict:
-        timestamp = str(int(time.time() * 1000)); query = urlencode(params); request_path = path + ("?" + query if query else "")
-        signature = base64.b64encode(hmac.new(secret.encode(), f"{timestamp}GET{request_path}".encode(), hashlib.sha256).digest()).decode()
-        response = await self.request(client, "GET", "https://api.bitget.com" + path, params=params,
-                                      headers={"ACCESS-KEY": key, "ACCESS-SIGN": signature, "ACCESS-PASSPHRASE": phrase,
-                                               "ACCESS-TIMESTAMP": timestamp, "Content-Type": "application/json"})
+        timestamp = str(time.time_ns() // 1_000_000)
+        query = _bitget_query_string(params)
+        prehash = _bitget_get_prehash(timestamp, path, query)
+        signature = _bitget_hmac_signature(secret, prehash)
+        url = "https://api.bitget.com" + path + ("?" + query if query else "")
+        response = await self.request(
+            client,
+            "GET",
+            url,
+            headers={
+                "ACCESS-KEY": key,
+                "ACCESS-SIGN": signature,
+                "ACCESS-PASSPHRASE": phrase,
+                "ACCESS-TIMESTAMP": timestamp,
+                "Content-Type": "application/json",
+                "locale": "en-US",
+            },
+        )
         try: data = response.json()
         except ValueError as exc: raise FeeDiscoveryFailure("MALFORMED_RESPONSE") from exc
-        if not isinstance(data, dict) or data.get("code") != "00000": raise FeeDiscoveryFailure("INVALID_SIGNATURE_OR_SCHEMA")
+        if not isinstance(data, dict):
+            raise FeeDiscoveryFailure("MALFORMED_RESPONSE")
+        if data.get("code") != "00000":
+            provider_code = str(data.get("code", "UNKNOWN"))
+            safe_code = "".join(character for character in provider_code if character.isalnum() or character in "_-")[:64]
+            raise FeeDiscoveryFailure(f"BITGET_PROVIDER_{safe_code or 'UNKNOWN'}")
         return data
+
+
+def _bitget_query_string(params: dict) -> str:
+    """Canonical UTA query used verbatim for both signing and the request URL."""
+    return urlencode([(key, value) for key, value in sorted(params.items()) if value is not None])
+
+
+def _bitget_get_prehash(timestamp: str, request_path: str, query: str) -> str:
+    return f"{timestamp}GET{request_path}" + (f"?{query}" if query else "")
+
+
+def _bitget_hmac_signature(secret: str, prehash: str) -> str:
+    digest = hmac.new(secret.encode("utf-8"), prehash.encode("utf-8"), hashlib.sha256).digest()
+    return base64.b64encode(digest).decode("ascii")
 
 
 class HyperliquidFeeDiscovery(BaseFeeDiscovery):

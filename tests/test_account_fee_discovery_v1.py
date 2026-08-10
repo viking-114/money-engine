@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -29,7 +30,12 @@ from money_engine.account_fees import (
 from money_engine.account_fees.adapters import (
     BaseFeeDiscovery,
     BybitFeeDiscovery,
+    BitgetFeeDiscovery,
     FeeDiscoveryFailure,
+    _bitget_get_prehash,
+    _bitget_hmac_signature,
+    _bitget_query_string,
+    _bybit_credential_kind,
     _bybit_hmac_signature,
     _bybit_query_string,
     _bybit_signing_payload,
@@ -181,6 +187,66 @@ async def test_bybit_signed_query_exactly_matches_request_and_get_has_no_body(mo
             {"symbol": "BTCUSDT", "category": "linear"},
         )
     assert result["retCode"] == 0
+
+
+def test_bybit_rsa_material_is_not_misclassified_as_hmac() -> None:
+    assert _bybit_credential_kind("ordinary-system-generated-secret") == "HMAC"
+    assert _bybit_credential_kind("-----BEGIN PRIVATE KEY-----\nredacted") == "RSA"
+
+
+def test_bitget_official_uta_fee_rate_prehash_fixture() -> None:
+    query = _bitget_query_string({"symbol": "BTCUSDT", "category": "SPOT"})
+    assert query == "category=SPOT&symbol=BTCUSDT"
+    assert _bitget_get_prehash("16273667805456", "/api/v3/account/fee-rate", query) == (
+        "16273667805456GET/api/v3/account/fee-rate?category=SPOT&symbol=BTCUSDT"
+    )
+
+
+def test_bitget_hmac_signature_is_deterministic_base64() -> None:
+    prehash = "16273667805456GET/api/v3/account/fee-rate?category=SPOT&symbol=BTCUSDT"
+    signature = _bitget_hmac_signature("fixture-secret", prehash)
+    assert signature == "YU1OmY6drj72eOPHXQKXFXphsmLgHwP0AquCxciAZgU="
+    assert len(base64.b64decode(signature, validate=True)) == 32
+
+
+@pytest.mark.asyncio
+async def test_bitget_signed_query_exactly_matches_request_and_get_has_no_body(monkeypatch) -> None:
+    monkeypatch.setattr("money_engine.account_fees.adapters.time.time_ns", lambda: 1_627_366_780_545_600_000)
+    expected_query = "category=SPOT&symbol=BTCUSDT"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.bitget.com"
+        assert request.url.query.decode() == expected_query
+        assert request.content == b""
+        prehash = _bitget_get_prehash("1627366780545", "/api/v3/account/fee-rate", expected_query)
+        assert request.headers["ACCESS-SIGN"] == _bitget_hmac_signature("fixture-secret", prehash)
+        assert request.headers["locale"] == "en-US"
+        return httpx.Response(200, request=request, json={"code": "00000", "data": {}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await BitgetFeeDiscovery()._get(
+            client,
+            "/api/v3/account/fee-rate",
+            "fixture-key",
+            "fixture-secret",
+            "fixture-passphrase",
+            {"symbol": "BTCUSDT", "category": "SPOT"},
+        )
+    assert result["code"] == "00000"
+
+
+@pytest.mark.asyncio
+async def test_bitget_provider_signature_code_is_preserved(monkeypatch) -> None:
+    monkeypatch.setattr("money_engine.account_fees.adapters.time.time_ns", lambda: 1_627_366_780_545_000_000)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request, json={"code": "40009", "msg": "signature error"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(FeeDiscoveryFailure, match="BITGET_PROVIDER_40009"):
+            await BitgetFeeDiscovery()._get(
+                client, "/api/v3/account/info", "fixture-key", "fixture-secret", "fixture-passphrase", {}
+            )
 
 
 @pytest.mark.asyncio
