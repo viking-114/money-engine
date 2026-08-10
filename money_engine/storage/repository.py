@@ -129,6 +129,33 @@ class Repository:
                     slippage_error REAL NOT NULL, funding_error REAL NOT NULL, pnl_error REAL NOT NULL,
                     recorded_at TEXT NOT NULL, source TEXT NOT NULL, raw_json TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS account_fee_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, discovery_run_id TEXT NOT NULL,
+                    exchange TEXT NOT NULL, account_reference TEXT NOT NULL, account_tier TEXT NOT NULL,
+                    product_type TEXT NOT NULL, symbol TEXT NOT NULL, maker_fee_pct REAL, taker_fee_pct REAL,
+                    discount_enabled INTEGER, discount_asset TEXT, discount_rate_if_known REAL,
+                    fee_source TEXT NOT NULL, verified_at TEXT NOT NULL, valid_from TEXT NOT NULL,
+                    raw_payload_hash TEXT NOT NULL, stale INTEGER NOT NULL, permission_status TEXT NOT NULL,
+                    details_json TEXT, account_mode TEXT NOT NULL DEFAULT 'UNVERIFIED',
+                    base_maker_rate_pct REAL, base_taker_rate_pct REAL, charged_maker_rate_pct REAL,
+                    charged_taker_rate_pct REAL, referral_rebate_rate REAL, other_rebate_rate REAL,
+                    economic_effective_maker_rate_pct REAL, economic_effective_taker_rate_pct REAL,
+                    discount_source TEXT NOT NULL DEFAULT 'UNVERIFIED', rebate_source TEXT NOT NULL DEFAULT 'UNVERIFIED',
+                    verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+                    UNIQUE(discovery_run_id,exchange,account_reference,product_type,symbol)
+                );
+                CREATE INDEX IF NOT EXISTS idx_account_fee_profile_latest
+                    ON account_fee_profiles(exchange,product_type,symbol,verified_at DESC);
+                CREATE TABLE IF NOT EXISTS fee_discovery_audits (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, discovery_run_id TEXT NOT NULL,
+                    exchange TEXT NOT NULL, status TEXT NOT NULL, permission_status TEXT NOT NULL,
+                    profile_count INTEGER NOT NULL, error_code TEXT, warning TEXT,
+                    occurred_at TEXT NOT NULL, UNIQUE(discovery_run_id,exchange)
+                );
+                CREATE TABLE IF NOT EXISTS account_fee_snapshot_v1 (
+                    fee_snapshot_hash TEXT PRIMARY KEY, discovery_run_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL, payload_json TEXT NOT NULL
+                );
             """)
             opportunity_columns={row[1] for row in db.execute("PRAGMA table_info(opportunities)")}
             if "quote_asset" not in opportunity_columns:
@@ -155,7 +182,18 @@ class Repository:
             fee_columns={row[1] for row in db.execute("PRAGMA table_info(fee_snapshots)")}
             if "permission_status" not in fee_columns:db.execute("ALTER TABLE fee_snapshots ADD COLUMN permission_status TEXT NOT NULL DEFAULT 'UNVERIFIED_PERMISSION'")
             if "fee_details_json" not in fee_columns:db.execute("ALTER TABLE fee_snapshots ADD COLUMN fee_details_json TEXT")
+            profile_columns={row[1] for row in db.execute("PRAGMA table_info(account_fee_profiles)")}
+            profile_additions={
+                "account_mode":"TEXT NOT NULL DEFAULT 'UNVERIFIED'","base_maker_rate_pct":"REAL","base_taker_rate_pct":"REAL",
+                "charged_maker_rate_pct":"REAL","charged_taker_rate_pct":"REAL","referral_rebate_rate":"REAL",
+                "other_rebate_rate":"REAL","economic_effective_maker_rate_pct":"REAL","economic_effective_taker_rate_pct":"REAL",
+                "discount_source":"TEXT NOT NULL DEFAULT 'UNVERIFIED'","rebate_source":"TEXT NOT NULL DEFAULT 'UNVERIFIED'",
+                "verification_status":"TEXT NOT NULL DEFAULT 'UNVERIFIED'"}
+            for column,declaration in profile_additions.items():
+                if column not in profile_columns:db.execute(f"ALTER TABLE account_fee_profiles ADD COLUMN {column} {declaration}")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,?)", (datetime.now(UTC).isoformat(),))
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,?)", (datetime.now(UTC).isoformat(),))
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(9,?)", (datetime.now(UTC).isoformat(),))
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_observation_identity ON observations(scan_id,exchange,symbol,market_type,observed_at)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_opportunity_identity ON opportunities(scan_id,symbol,quote_asset,spot_exchange,perp_exchange,strategy,observed_at)")
 
@@ -276,6 +314,53 @@ class Repository:
         self.initialize()
         with sqlite3.connect(self.db_path) as db:
             db.executemany("INSERT OR IGNORE INTO fee_snapshots(exchange,market_type,symbol_or_category,maker_fee_pct,taker_fee_pct,fee_source,retrieved_at,permission_status,fee_details_json) VALUES(?,?,?,?,?,?,?,?,?)",[(x.exchange,x.market_type,x.symbol_or_category,x.maker_fee_pct,x.taker_fee_pct,x.fee_source,x.retrieved_at.isoformat(),x.permission_status,json.dumps(x.fee_details) if x.fee_details is not None else None) for x in snapshots])
+
+    def save_fee_discovery_run(self, discovery_run_id: str, results: list) -> None:
+        """Persist normalized profiles and a separate status audit; raw API payloads are never stored."""
+        self.initialize(); occurred_at=datetime.now(UTC).isoformat()
+        profiles=[profile for result in results for profile in result.profiles]
+        with sqlite3.connect(self.db_path) as db:
+            db.executemany("""INSERT OR IGNORE INTO account_fee_profiles(
+                discovery_run_id,exchange,account_reference,account_tier,product_type,symbol,maker_fee_pct,taker_fee_pct,
+                discount_enabled,discount_asset,discount_rate_if_known,fee_source,verified_at,valid_from,raw_payload_hash,
+                stale,permission_status,details_json,account_mode,base_maker_rate_pct,base_taker_rate_pct,
+                charged_maker_rate_pct,charged_taker_rate_pct,referral_rebate_rate,other_rebate_rate,
+                economic_effective_maker_rate_pct,economic_effective_taker_rate_pct,discount_source,rebate_source,
+                verification_status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",[
+                (discovery_run_id,x.exchange,x.account_reference,x.account_tier,x.product_type,x.symbol,x.maker_fee_pct,x.taker_fee_pct,
+                 None if x.discount_enabled is None else int(x.discount_enabled),x.discount_asset,x.discount_rate_if_known,x.fee_source,
+                 x.verified_at.isoformat(),x.valid_from.isoformat(),x.raw_payload_hash,int(x.stale),x.permission_status,
+                 json.dumps(x.details,sort_keys=True) if x.details is not None else None,x.account_mode,x.base_maker_rate_pct,
+                 x.base_taker_rate_pct,x.charged_maker_rate_pct,x.charged_taker_rate_pct,x.referral_rebate_rate,
+                 x.other_rebate_rate,x.economic_effective_maker_rate_pct,x.economic_effective_taker_rate_pct,
+                 x.discount_source,x.rebate_source,x.verification_status) for x in profiles])
+            db.executemany("""INSERT OR IGNORE INTO fee_discovery_audits(
+                discovery_run_id,exchange,status,permission_status,profile_count,error_code,warning,occurred_at)
+                VALUES(?,?,?,?,?,?,?,?)""",[(discovery_run_id,x.exchange,x.status,x.permission_status,len(x.profiles),x.error_code,x.warning,occurred_at) for x in results])
+        snapshots=[snapshot for result in results for snapshot in result.snapshots]
+        if snapshots:self.save_fee_snapshots(snapshots)
+
+    def save_account_fee_snapshot_v1(self, discovery_run_id: str, snapshot: dict) -> None:
+        self.initialize();payload=json.dumps(snapshot,sort_keys=True,separators=(",",":"),ensure_ascii=False)
+        with sqlite3.connect(self.db_path) as db:
+            db.execute("INSERT OR IGNORE INTO account_fee_snapshot_v1(fee_snapshot_hash,discovery_run_id,created_at,payload_json) VALUES(?,?,?,?)",
+                       (snapshot["fee_snapshot_hash"],discovery_run_id,datetime.now(UTC).isoformat(),payload))
+
+    def latest_account_fee_profiles(self) -> list[dict]:
+        self.initialize()
+        with sqlite3.connect(self.db_path) as db:
+            db.row_factory=sqlite3.Row
+            return [dict(row) for row in db.execute("""SELECT p.* FROM account_fee_profiles p JOIN (
+                SELECT exchange,product_type,symbol,MAX(verified_at) ts FROM account_fee_profiles
+                GROUP BY exchange,product_type,symbol) latest ON p.exchange=latest.exchange
+                AND p.product_type=latest.product_type AND p.symbol=latest.symbol AND p.verified_at=latest.ts
+                ORDER BY p.exchange,p.product_type,p.symbol""")]
+
+    def fee_discovery_audit(self, discovery_run_id: str) -> list[dict]:
+        self.initialize()
+        with sqlite3.connect(self.db_path) as db:
+            db.row_factory=sqlite3.Row
+            return [dict(row) for row in db.execute("SELECT * FROM fee_discovery_audits WHERE discovery_run_id=? ORDER BY exchange",(discovery_run_id,))]
 
     def latest_fee_snapshots(self)->list[dict]:
         self.initialize()

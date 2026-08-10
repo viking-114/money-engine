@@ -6,7 +6,7 @@ Money Engine is a private, read-only funding-arbitrage research system. It colle
 
 **NO LIVE TRADING.** This repository contains no order submission, transfer, withdrawal, wallet, private-key, or automatic execution path. `LiveExecution` always raises `LiveTradingDisabledError`. Fee discovery is read-only and optional; its credentials are accepted only through environment variables and are never persisted. Hyperliquid uses a public address only.
 
-If a configured account exposes dangerous permissions, fee discovery fails closed. If credentials are absent, the engine records explicit conservative `PUBLIC_DEFAULT` fee snapshots instead of presenting estimates as account-specific facts.
+If a configured account exposes dangerous permissions, fee discovery fails closed. If credentials are absent, it records `WAITING_FOR_CREDENTIALS` without creating a numeric profile. API errors and schema changes never fall back to a fee that can enter executable ranking.
 
 The deployment lifecycle defaults to `SHADOW_ONLY`. Its states are `SHADOW_ONLY`, `SHADOW_VALIDATED`, `LIVE_CANARY`, `LIVE_PILOT`, `STANDBY_READY`, `ACTIVE`, and `SUSPENDED`. Every transition requires an explicit expected current state plus a named human approver, reason, and approval reference, all stored in an append-only audit history. The program never promotes itself. This build rejects every transition into a Live state because `LiveExecution` remains disabled.
 
@@ -40,8 +40,8 @@ money-engine shadow status
 # Chronological, no-lookahead replay
 money-engine replay
 
-# Read-only fee discovery or explicit public-default fallback
-money-engine fee-discovery
+# Account-verified read-only fee discovery
+python -m money_engine fees discover
 money-engine fee-compare
 
 # Synthetic historical-failure and stress exercises
@@ -61,15 +61,16 @@ money-engine burnin baseline  # preserve/stop a PUBLIC_DEFAULT baseline run
 
 ## Fee model and minimum permissions
 
-Fee-source priority is:
+Executable fee sources are restricted to:
 
 1. read-only account API fee quote;
-2. explicitly configured fee override;
-3. conservative `PUBLIC_DEFAULT` snapshot.
+2. explicitly manually verified fee profile.
 
-Optional environment variables are documented in `.env.example`: `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `BYBIT_API_KEY`, `BYBIT_API_SECRET`, `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE`, and the public-only `HYPERLIQUID_ADDRESS`. Use keys with read/query access only. Do not grant trading, transfer, withdrawal, or wallet permissions. Snapshot records contain rates, source, timestamp, permission state, and warnings—but never keys, secrets, passphrases, or signatures.
+`PUBLIC_DEFAULT` remains observation-only. `UNKNOWN`, stale profiles, failed discovery, and missing fields are non-executable; unknown is never converted to zero. Maker/taker and Spot/Perp/Futures remain separate, with symbol-specific overrides taking precedence over account defaults.
 
-Fee discovery audits SQLite, JSON/report output, log files, and the local Git diff for configured secret values before and after discovery. Binance, Bybit, and OKX permission endpoints fail closed when trade, withdrawal, or transfer authority is present. Hyperliquid `userFees` uses only a public address and is marked `PUBLIC_ADDRESS_NO_SECRET`.
+Optional environment variables are documented in `.env.example`: `BINANCE_API_KEY`, `BINANCE_API_SECRET`, `BYBIT_API_KEY`, `BYBIT_API_SECRET`, `OKX_API_KEY`, `OKX_API_SECRET`, `OKX_API_PASSPHRASE`, `BITGET_API_KEY`, `BITGET_API_SECRET`, `BITGET_API_PASSPHRASE`, `GATE_API_KEY`, `GATE_API_SECRET`, and the public-only `HYPERLIQUID_ACCOUNT_ADDRESS`. Use keys with read/query access only. Do not grant trading, transfer, withdrawal, or wallet permissions. Snapshot records contain rates, source, timestamp, permission state, and warnings—but never keys, secrets, passphrases, or signatures.
+
+Fee discovery audits SQLite, JSON/report output, log files, and the local Git diff for configured secret values before and after discovery. Isolated adapters cover Binance, Bybit, OKX, Bitget, Hyperliquid, and Gate. Permission checks fail closed when dangerous or unverifiable authority is detected. Hyperliquid `userFees` uses only a public address and is marked `PUBLIC_ADDRESS_NO_SECRET`; no wallet private key is accepted.
 
 Binance Spot snapshots preserve standard, special, and tax commission separately. The API-returned BNB multiplier applies only to standard commission; referral rebates use `BINANCE_SPOT_REFERRAL_REBATE_RATE` with source `USER_VERIFIED_CONFIG`. Charged fee, BNB discount, referral rebate, and net economic fee remain separate reconciliation fields. Portfolio Margin accounts use the official PAPI UM fee family; futures BNB discounts or rebates remain `UNVERIFIED` unless independently evidenced.
 

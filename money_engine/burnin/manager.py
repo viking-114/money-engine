@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from money_engine import __version__
-from money_engine.account_fees import ACCOUNT_API, PUBLIC_ADDRESS_NO_SECRET, VERIFIED_READ_ONLY, SecretLeakAuditor
+from money_engine.account_fees import ACCOUNT_API, EXECUTABLE_FEE_SOURCES, PUBLIC_ADDRESS_NO_SECRET, VERIFIED_READ_ONLY, SecretLeakAuditor
 from money_engine.config import Settings
 from money_engine.storage import Repository
 from money_engine.deployment import DeploymentState,DeploymentStateManager
@@ -31,7 +31,7 @@ class BurnInManager:
         covered={(x["exchange"],x["market_type"]) for x in fee_snapshots}
         missing={(exchange,market) for exchange in formal for market in ("spot","perp")}-covered
         if missing:raise RuntimeError(f"cannot start burn-in without frozen fee snapshots for: {sorted(missing)}")
-        unverified_fee={x["exchange"] for x in fee_snapshots if x["fee_source"]!=ACCOUNT_API}
+        unverified_fee={x["exchange"] for x in fee_snapshots if x["fee_source"] not in EXECUTABLE_FEE_SOURCES}
         unsafe_permission={x["exchange"] for x in fee_snapshots if x.get("permission_status") not in (VERIFIED_READ_ONLY,PUBLIC_ADDRESS_NO_SECRET)}
         if unverified_fee:raise RuntimeError(f"cannot start account-fee burn-in; fee not account verified for: {sorted(unverified_fee)}")
         if unsafe_permission:raise RuntimeError(f"cannot start account-fee burn-in; permission not verified for: {sorted(unsafe_permission)}")

@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import uuid
 from dataclasses import replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -13,7 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 from money_engine.burnin import BurnInManager
-from money_engine.account_fees import ACCOUNT_API, PUBLIC_ADDRESS_NO_SECRET, VERIFIED_READ_ONLY, AccountFeeDiscovery, SecretLeakAuditor, apply_fee_snapshots
+from money_engine.account_fees import ACCOUNT_API, EXECUTABLE_FEE_SOURCES, PUBLIC_ADDRESS_NO_SECRET, VERIFIED_READ_ONLY, AccountFeeDiscovery, SecretLeakAuditor, apply_fee_snapshots, build_account_fee_snapshot_v1, load_fee_environment
 from money_engine.collector import collect
 from money_engine.config import load_settings
 from money_engine.logging import configure_logging
@@ -45,6 +46,7 @@ def main() -> None:
     burnin=sub.add_parser("burnin");burnin.add_argument("action",choices=["start","status","report","baseline"])
     report=sub.add_parser("report");report.add_argument("action",choices=["daily"])
     sub.add_parser("fee-discovery")
+    fees=sub.add_parser("fees");fees_sub=fees.add_subparsers(dest="fees_action",required=True);fees_sub.add_parser("discover")
     sub.add_parser("fee-compare")
     sub.add_parser("failure-replay")
     sub.add_parser("stress")
@@ -71,13 +73,30 @@ def main() -> None:
         print(json.dumps(result,indent=2))
     elif args.command=="report":
         result,jp,tp=daily_report(repo,settings.storage.json_output_dir);print(json.dumps(result,indent=2));print(jp.resolve(),tp.resolve())
-    elif args.command=="fee-discovery":
-        discovery=AccountFeeDiscovery(settings);results=asyncio.run(discovery.discover_all());snapshots=[s for r in results for s in r.snapshots];repo.save_fee_snapshots(snapshots);audit=discovery.auditor.assert_clean()
-        rows=[]
+    elif args.command in ("fee-discovery","fees"):
+        load_fee_environment();discovery=AccountFeeDiscovery(settings);results=asyncio.run(discovery.discover_all());run_id=uuid.uuid4().hex
+        snapshot=build_account_fee_snapshot_v1(results);repo.save_fee_discovery_run(run_id,results);repo.save_account_fee_snapshot_v1(run_id,snapshot);audit=discovery.auditor.assert_clean()
+        venues=[];profiles=[]
         for result in results:
-            for snapshot in result.snapshots:
-                rows.append({"exchange":snapshot.exchange,"market_type":snapshot.market_type,"maker_fee":snapshot.maker_fee_pct,"taker_fee":snapshot.taker_fee_pct,"fee_source":snapshot.fee_source,"permission_status":snapshot.permission_status,"retrieved_at":snapshot.retrieved_at.isoformat(),"fee_details":snapshot.fee_details,"status":result.status,"warning":result.warning})
-        print(json.dumps({"fees":rows,"secret_audit":audit},indent=2))
+            venues.append({"exchange":result.exchange.upper(),"status":result.status,"permission_status":result.permission_status,
+                           "error_code":result.error_code,"profile_count":len(result.profiles)})
+            for profile in result.profiles:
+                profiles.append({"exchange":profile.exchange.upper(),"account_id_masked":profile.account_id_masked,
+                                 "account_tier":profile.account_tier,"account_mode":profile.account_mode,
+                                 "product_type":profile.product_type,"symbol":profile.symbol,
+                                 "base_maker_rate":profile.base_maker_rate_pct,"base_taker_rate":profile.base_taker_rate_pct,
+                                 "discount_rate":profile.discount_rate_if_known,"charged_maker_rate":profile.charged_maker_rate_pct,
+                                 "charged_taker_rate":profile.charged_taker_rate_pct,"referral_rebate_rate":profile.referral_rebate_rate,
+                                 "other_rebate_rate":profile.other_rebate_rate,"economic_effective_maker_rate":profile.economic_effective_maker_rate_pct,
+                                 "economic_effective_taker_rate":profile.economic_effective_taker_rate_pct,
+                                 "discount_enabled":profile.discount_enabled,"discount_asset":profile.discount_asset,
+                                 "fee_source":profile.fee_source,"discount_source":profile.discount_source,
+                                 "rebate_source":profile.rebate_source,"verification_status":profile.verification_status,
+                                 "verified_at":profile.verified_at.isoformat(),"valid_from":profile.valid_from.isoformat(),
+                                 "raw_payload_hash":profile.raw_payload_hash,"stale":profile.stale,"executable":profile.executable})
+        print(json.dumps({"discovery_run_id":run_id,"venues":venues,"fee_snapshots":profiles,
+                          "fee_snapshot_hash":snapshot["fee_snapshot_hash"],"audit_records":repo.fee_discovery_audit(run_id),
+                          "secret_audit":audit,"live_trading":False},indent=2))
     elif args.command=="fee-compare":print(json.dumps(_fee_compare(settings,repo),indent=2))
     elif args.command=="failure-replay":
         results=[x.to_dict() for x in run_failure_replay(settings.shadow.trade_notional)];path=settings.storage.json_output_dir/"failure-replay.json";path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps({"dataset_type":"SYNTHETIC_STRESS","results":results},indent=2),encoding="utf-8");print(json.dumps(results,indent=2));print(path.resolve())
@@ -108,7 +127,7 @@ def _time(value:str|None):
 def _preflight(settings,repo):
     blockers=[];formal=set(settings.economic_validation.formal_exchanges);fees=[x for x in repo.latest_fee_snapshots() if x["exchange"] in formal];covered={(x["exchange"],x["market_type"]) for x in fees}
     if {(x,m) for x in formal for m in ("spot","perp")}-covered:blockers.append("FEE_SNAPSHOT_COVERAGE")
-    not_account=sorted({x["exchange"] for x in fees if x.get("fee_source")!=ACCOUNT_API})
+    not_account=sorted({x["exchange"] for x in fees if x.get("fee_source") not in EXECUTABLE_FEE_SOURCES})
     if not_account:blockers.append("FEE_NOT_ACCOUNT_VERIFIED:"+",".join(not_account))
     permission_unverified=sorted({x["exchange"] for x in fees if x.get("permission_status") not in (VERIFIED_READ_ONLY,PUBLIC_ADDRESS_NO_SECRET)})
     if permission_unverified:blockers.append("UNVERIFIED_PERMISSION:"+",".join(permission_unverified))
@@ -133,7 +152,7 @@ def _fee_compare(settings,repo):
     scans=[x for x in repo.scans_between() if x.get("engine_version")!="0.1.0"]
     if not scans:raise RuntimeError("no stored market scan available for fee comparison")
     account_rows=repo.latest_fee_snapshots()
-    missing=sorted({x for x in settings.economic_validation.formal_exchanges if not all(any(r["exchange"]==x and r["market_type"]==market and r["fee_source"]==ACCOUNT_API for r in account_rows) for market in ("spot","perp"))})
+    missing=sorted({x for x in settings.economic_validation.formal_exchanges if not all(any(r["exchange"]==x and r["market_type"]==market and r["fee_source"] in EXECUTABLE_FEE_SOURCES for r in account_rows) for market in ("spot","perp"))})
     if missing:raise RuntimeError(f"account fee comparison blocked; missing ACCOUNT_API spot/perp fees for: {missing}")
     row=scans[-1];payload=repo.scan_payload(row["scan_id"]);observations=[_observation(x) for x in payload["observations"]];books=[_book(x) for x in payload["order_books"]]
     timestamp=_time(row["completed_at"]);history=repo.load_history()
