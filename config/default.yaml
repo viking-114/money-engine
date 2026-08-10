@@ -1,0 +1,142 @@
+scanner:
+  exchanges: [binance, bybit, okx, hyperliquid]
+  quote_assets: [USDT, USDC]
+  universe_mode: top_n
+  top_n: 50
+  whitelist: []
+  blacklist: []
+  concurrency: 8
+  request_timeout_seconds: 12
+  retries: 3
+  retry_base_seconds: 0.5
+  rate_limit_per_second: 8
+  stale_after_seconds: 90
+  min_24h_quote_volume: 5000000
+  min_open_interest_usd: 500000
+  max_spread_pct: 0.20
+  max_abs_funding_rate_pct: 0.10
+  min_minutes_before_funding: 10
+  min_confidence_score: 55
+  order_book_levels: 50
+  target_notionals: [500, 2000, 10000]
+  funding_history_min_samples: 12
+  circuit_breaker_failures: 3
+  circuit_breaker_cooldown_seconds: 120
+
+costs:
+  holding_period_hours: [168, 336, 720, 1440, 2160]
+  expected_exit_basis_cost_pct: 0.05
+  default_slippage_per_leg_pct: 0.03
+  # Conservative public/default fee assumptions, not account-specific fee quotes.
+  exchanges:
+    binance: {spot_maker_fee_pct: 0.10, spot_taker_fee_pct: 0.10, perp_maker_fee_pct: 0.02, perp_taker_fee_pct: 0.05, fee_source: PUBLIC_DEFAULT}
+    bybit: {spot_maker_fee_pct: 0.10, spot_taker_fee_pct: 0.10, perp_maker_fee_pct: 0.02, perp_taker_fee_pct: 0.055, fee_source: PUBLIC_DEFAULT}
+    okx: {spot_maker_fee_pct: 0.08, spot_taker_fee_pct: 0.10, perp_maker_fee_pct: 0.02, perp_taker_fee_pct: 0.05, fee_source: PUBLIC_DEFAULT}
+    hyperliquid: {spot_maker_fee_pct: 0.04, spot_taker_fee_pct: 0.07, perp_maker_fee_pct: 0.015, perp_taker_fee_pct: 0.045, fee_source: PUBLIC_DEFAULT}
+
+fee_discovery:
+  enabled: true
+  fail_on_dangerous_permissions: true
+  max_snapshot_age_hours: 24
+
+external_yield_benchmarks:
+  - name: NEVERLESS_STRATEGIES
+    current_yield: 8.05
+    yield_type: VARIABLE_TRAILING_AER
+    available_for_new_capital: true
+    retrieved_at: "2026-08-10T00:00:00+00:00"
+    source: USER_VERIFIED_CONFIG
+    confidence: 0.80
+    source_status: VARIABLE_TRAILING_RETURN_MANUAL_SNAPSHOT
+
+canary_firewall:
+  enabled: false
+  canary_capital_limit: null
+  max_position_notional: null
+  max_daily_loss: null
+  max_total_loss: null
+  max_leverage: 2.0
+  max_margin_utilization: 30.0
+  max_open_positions: 1
+
+economic_validation:
+  name: RC1_ECONOMIC_VALIDATION
+  formal_exchanges: [binance]
+  horizon_days: [7, 14, 30, 60, 90]
+  minimum_excess_apr_pct: 3.0
+  target_excess_apr_pct: 4.0
+  target_survival_apr_pct: 12.0
+  minimum_favorable_probability: 0.50
+  rotate_risk_premium_pct: 0.50
+  phase_1_days: 14
+  phase_2_days: 30
+  phase_3_days: 60
+
+stablecoins:
+  supported_assets: [USDT, USDC]
+  conversion_cost_pct: 0.02
+  max_depeg_pct: 0.50
+
+allocator:
+  max_position_notional: 1000
+  max_position_pct: 10
+  max_asset_exposure_pct: 20
+  max_exchange_exposure_pct: 35
+  max_strategy_exposure_pct: 50
+  max_total_leverage: 1.5
+  max_margin_utilization_pct: 30
+  min_cash_reserve_pct: 30
+  min_liquidation_buffer_pct: 30
+
+risk_budget:
+  max_expected_loss_per_position: 25
+  max_stress_loss_per_position: 100
+  max_daily_shadow_loss: 200
+  max_drawdown: 500
+  max_venue_failure_exposure_pct: 25
+
+survivability:
+  minimum_score: 75
+  minimum_exit_fill_ratio: 0.999
+  secondary_venue_required_for_experimental: true
+  derivatives_spot_ratio_warning: 10
+  oi_spot_volume_warning: 5
+  max_index_mark_divergence_pct: 1.0
+
+asset_tiers:
+  core_assets: [BTC, ETH]
+  selective_assets: [SOL, BNB]
+  minimum_selective_venues: 2
+  minimum_selective_volume: 25000000
+  minimum_selective_open_interest: 5000000
+  maximum_selective_spread_pct: 0.10
+
+shadow:
+  virtual_capital: 10000
+  trade_notional: 500
+  perp_leverage: 2
+  entry_min_net_apr: 8.0
+  exit_min_net_apr: 0.0
+  max_holding_hours: 2160
+  max_basis_deterioration_pct: 1.0
+  max_data_age_seconds: 90
+  max_open_positions: 5
+  liquidation_buffer_pct: 35
+  exchange_outage_exit_seconds: 600
+
+collector:
+  interval_seconds: 60
+  retention_days: 90
+
+funding_forecast:
+  ema_alpha: 0.30
+  conservative_volatility_multiplier: 1.0
+  min_samples: 12
+
+storage:
+  sqlite_path: data/money_engine.db
+  json_output_dir: output
+
+display:
+  timezone: Asia/Shanghai
+  top_n: 10

@@ -1,0 +1,41 @@
+.env
+.env.*
+!.env.example
+
+# Runtime state and generated output
+data/
+output/
+logs/
+runtime/
+tmp/
+temp/
+*.log
+*.tmp
+*.temp
+*.pid
+*.lock
+
+# Databases and sidecars
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+
+# Python caches and local environments
+__pycache__/
+**/__pycache__/
+*.pyc
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Build and packaging output
+build/
+dist/
+*.egg-info/
